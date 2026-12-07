@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b1020">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<title>Qontexa Drop</title>
+<style>
+:root{--bg:#0b1020;--card:#161d36;--fg:#eef1ff;--mut:#8f98c0;--acc:#5b8cff;--ok:#2ecc8f}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg);padding:16px;max-width:560px;margin:auto}
+h1{margin:8px 0 14px;font-size:1.6rem}
+h1 span{color:var(--acc)}
+.card{background:var(--card);border-radius:16px;padding:14px;margin-bottom:14px}
+h2{font-size:.95rem;margin:0 0 10px;color:var(--mut);font-weight:600}
+.peer{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid #232c50}
+.peer:first-of-type{border-top:0}
+.peer b{flex:1;word-break:break-word}
+.tag{font-size:.7rem;padding:2px 8px;border-radius:99px;background:#232c50;color:var(--mut);white-space:nowrap}
+.tag.near{background:#12382d;color:var(--ok)}
+button{background:var(--acc);color:#fff;border:0;border-radius:10px;padding:10px 14px;font-size:.9rem;cursor:pointer}
+button.alt{background:#2a3465}
+input[type=text]{background:#0b1020;border:1px solid #2a3465;color:var(--fg);border-radius:10px;padding:10px;font-size:1rem}
+#name{width:100%}
+#code{width:130px;letter-spacing:3px;text-align:center}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.empty,.hint{color:var(--mut);font-size:.85rem}
+.hint{margin:8px 0 0}
+.item{padding:10px 0;border-top:1px solid #232c50;word-break:break-word;font-size:.88rem}
+.item:first-of-type{border-top:0}
+.item a{color:var(--ok)}
+progress{width:100%;height:8px;margin-top:4px}
+.acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.acts button{padding:8px 10px;font-size:.8rem}button.del{background:#5a2330}.clr{float:right;padding:4px 10px;font-size:.75rem}
+#req{position:fixed;top:0;left:0;right:0;z-index:50;margin:8px;padding:14px;padding-top:max(14px,env(safe-area-inset-top));border-radius:16px;background:#1e2a55;box-shadow:0 8px 30px #000a;transform:translateY(-160%);transition:transform .3s}
+#req.show{transform:none}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#000c;padding:10px 16px;border-radius:12px;display:none;max-width:90%}
+#drop{outline:2px dashed var(--acc)}
+</style>
+</head>
+<body>
+<h1>Qontexa <span>Drop</span></h1>
+
+<div class="card">
+  <h2>Dein Gerät <span id="st" style="float:right;font-weight:400">verbinde …</span></h2>
+  <input id="name" type="text" maxlength="24" placeholder="Gerätename, z. B. Marcos iPad" autocomplete="off">
+  <p class="hint">Diesen Namen sehen andere Geräte. Er wird auf diesem Gerät gespeichert.</p>
+  <div class="row" style="margin-top:10px"><button id="vis">Erkennung: AN</button></div>
+  <p class="hint" id="visinfo"></p>
+  <div class="row" style="margin-top:8px"><button class="alt" id="notif">🔔 Benachrichtigungen</button><button class="alt" id="awake">Bildschirm wach: AUS</button></div>
+  <p class="hint">Anfragen kommen mit Ton und Banner. Im Hintergrund klappt das nur, solange die Seite noch geöffnet ist (siehe Hinweise).</p>
+</div>
+
+<div class="card" id="sharedcard" style="display:none">
+  <h2>Geteilt – wähle unten ein Gerät</h2>
+  <div id="sharedinfo" class="hint" style="margin:0 0 8px"></div>
+  <button class="alt" id="sharedclear">Verwerfen</button>
+</div>
+
+<div class="card">
+  <h2>Geräte in der Nähe &amp; per Code</h2>
+  <div id="peers"></div>
+</div>
+
+<div class="card">
+  <h2>Weltweit per Code verbinden</h2>
+  <div class="row">
+    <input id="code" type="text" inputmode="numeric" maxlength="6" placeholder="000000">
+    <button id="join">Verbinden</button>
+    <button class="alt" id="gen">Neuer Code</button>
+    <button class="alt" id="leave">Trennen</button>
+  </div>
+  <p class="hint" id="codeinfo">Beide Geräte geben denselben 6-stelligen Code ein.</p>
+  <div class="row" style="margin-top:8px"><button class="alt" id="share" style="display:none">Link teilen</button></div>
+</div>
+
+<div class="card">
+  <h2>Übertragungen <button class="alt clr" id="clear">Liste leeren</button></h2>
+  <div id="inbox"><div class="empty">Noch nichts gesendet oder empfangen.</div></div>
+</div>
+
+<input type="file" id="picker" multiple hidden>
+<div id="req"></div>
+<div id="toast"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+// ===== Einstellungen =====
+const BROKER = 'wss://broker.emqx.io:8084/mqtt';
+const BASE = 'qontexa-drop/v1/';
+const ICE = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' }
+  // { urls: 'turn:DEIN-TURN-SERVER:3478', username: 'USER', credential: 'PASSWORT' }
+];
+const CHUNK = 65536;      // Größe pro Paket
+const BLOCK = 2097152;    // Einlesen in 2-MB-Blöcken (schneller)
+
+const $ = id => document.getElementById(id);
+const ADJ = ['Blauer','Roter','Grüner','Gelber','Schneller','Kluger','Mutiger','Leiser'];
+const ANI = ['Fuchs','Adler','Wolf','Panda','Tiger','Otter','Falke','Luchs'];
+const rnd = a => a[Math.floor(Math.random() * a.length)];
+const myId = Math.random().toString(36).slice(2) + Date.now().toString(36);
+const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
+
+let myName = store.get('qd-name') || (rnd(ADJ) + ' ' + rnd(ANI));
+store.set('qd-name', myName);
+$('name').value = myName;
+let nt;
+let visible = store.get('qd-visible') !== '0';
+$('name').oninput = () => {
+  clearTimeout(nt);
+  nt = setTimeout(() => {
+    myName = $('name').value.trim().slice(0, 24) || (rnd(ADJ) + ' ' + rnd(ANI));
+    store.set('qd-name', myName); announce();
+  }, 400);
+};
+$('name').onblur = () => { if (!$('name').value.trim()) $('name').value = myName; };
+
+let nearbyTopic = null, codeTopic = null;
+let peers = {}, conns = {}, pending = {}, rx = {}, pickTarget = null, routes = {}, urls = new Set(), sharedFiles = [], sharedText = '', allowed = {}, waiters = {};
+
+function toast(t) { const el = $('toast'); el.textContent = t; el.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => el.style.display = 'none', 3500); }
+
+// Bildschirm wach halten, solange übertragen wird
+let wl = null, wc = 0;
+async function wake(d) {
+  wc = Math.max(0, wc + d);
+  try {
+    if (wc > 0 && !wl && navigator.wakeLock) { wl = await navigator.wakeLock.request('screen'); wl.addEventListener('release', () => wl = null); }
+    else if (wc === 0 && wl) { await wl.release(); wl = null; }
+  } catch {}
+}
+
+// ===== Vermittlung über MQTT =====
+const client = mqtt.connect(BROKER, { clientId: 'qd-' + myId, reconnectPeriod: 2000, keepalive: 30, clean: true });
+const topics = () => [nearbyTopic, codeTopic].filter(Boolean);
+function pub(topic, o) { if (client.connected) client.publish(topic, JSON.stringify({ ...o, from: myId })); }
+function announce(t) { if (!visible) return; (t ? [t] : topics()).forEach(x => pub(x, { type: 'hello', name: myName })); }
+function sub(t) { client.subscribe(t, () => announce(t)); }
+
+client.on('connect', () => { $('st').textContent = '● online'; $('st').style.color = 'var(--ok)'; topics().forEach(sub); });
+client.on('close', () => { $('st').textContent = 'getrennt …'; $('st').style.color = ''; });
+client.on('message', (topic, payload) => {
+  let m; try { m = JSON.parse(payload.toString()); } catch { return; }
+  if (!m.from || m.from === myId) return;
+  routes[m.from] = topic;
+  if (m.type === 'hello') {
+    const isNew = !peers[m.from];
+    const p = peers[m.from] = peers[m.from] || { topics: {} };
+    const changed = isNew || p.name !== m.name;
+    p.name = String(m.name || '?').slice(0, 24); p.topics[topic] = Date.now();
+    if (isNew) announce(topic);
+    if (changed) refresh();
+  } else if (m.type === 'bye') { delete peers[m.from]; refresh(); }
+  else if (m.type === 'signal' && m.to === myId) onSignal(m.from, m.data);
+});
+setInterval(() => announce(), 8000);
+setInterval(() => {
+  let ch = false;
+  for (const id in peers) {
+    for (const t in peers[id].topics) if (Date.now() - peers[id].topics[t] > 25000) { delete peers[id].topics[t]; ch = true; }
+    if (!Object.keys(peers[id].topics).length) { delete peers[id]; ch = true; }
+  }
+  if (ch) refresh();
+}, 4000);
+addEventListener('pagehide', () => topics().forEach(t => pub(t, { type: 'bye' })));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { announce(); wake(0); } });
+function setVisible(v) {
+  visible = v; store.set('qd-visible', v ? '1' : '0');
+  const b = $('vis'); b.textContent = v ? 'Erkennung: AN' : 'Erkennung: AUS'; b.className = v ? '' : 'alt';
+  $('visinfo').textContent = v ? 'Andere Geräte sehen dich und können dir etwas senden.' : 'Unsichtbar: Niemand sieht dich oder kann dir etwas senden. Du selbst kannst weiter senden.';
+  if (v) announce(); else topics().forEach(t => pub(t, { type: 'bye' }));
+}
+$('vis').onclick = () => setVisible(!visible);
+setVisible(visible);
+
+function sig(id, data) {
+  const p = peers[id], t = (p && Object.keys(p.topics)[0]) || routes[id];
+  if (t) pub(t, { type: 'signal', to: id, data });
+}
+
+function loadRoom(tries = 0) {
+  fetch('/.netlify/functions/room').then(r => r.json()).then(j => {
+    nearbyTopic = BASE + 'ip/' + j.room;
+    if (client.connected) sub(nearbyTopic);
+  }).catch(() => { if (tries < 3) setTimeout(() => loadRoom(tries + 1), 2000); else toast('Nähe-Erkennung nicht verfügbar – nutze den Code.'); });
+}
+loadRoom();
+
+// ===== Geräteliste =====
+function refresh() {
+  const box = $('peers'); box.innerHTML = '';
+  const ids = Object.keys(peers);
+  if (!ids.length) { box.innerHTML = '<div class="empty">Kein Gerät gefunden. Öffne Qontexa Drop auf einem zweiten Gerät im gleichen WLAN – oder nutze den Code unten.</div>'; return; }
+  ids.forEach(id => {
+    const p = peers[id], near = nearbyTopic && p.topics[nearbyTopic];
+    const d = document.createElement('div'); d.className = 'peer';
+    const n = document.createElement('b'); n.textContent = p.name;
+    const t = document.createElement('span'); t.className = 'tag' + (near ? ' near' : ''); t.textContent = near ? 'In der Nähe' : 'Per Code';
+    const bf = document.createElement('button'); bf.textContent = sharedFiles.length ? '📤 ' + sharedFiles.length + ' senden' : 'Dateien';
+    bf.onclick = () => {
+      pickTarget = id; getChannel(id).catch(() => {}); // Verbindung schon vor der Auswahl aufbauen
+      if (sharedFiles.length) { const f = sharedFiles; sharedFiles = []; updShared(); refresh(); sendFiles(id, f); } else $('picker').click();
+    };
+    const bt = document.createElement('button'); bt.className = 'alt'; bt.textContent = 'Text';
+    bt.onclick = () => { const s = prompt('Text an ' + p.name + ':', sharedText); if (s) { sendText(id, s); sharedText = ''; updShared(); } };
+    d.append(n, t, bf, bt); box.append(d);
+  });
+}
+refresh();
+$('picker').onchange = async e => {
+  const files = [...e.target.files]; e.target.value = '';
+  sendFiles(pickTarget, files);
+};
+
+// ===== Code-Raum =====
+function setShare(c) {
+  const b = $('share'); b.style.display = c ? '' : 'none';
+  b.onclick = async () => {
+    const url = location.origin + location.pathname + '?code=' + c;
+    try { if (navigator.share) await navigator.share({ title: 'Qontexa Drop', text: 'Verbinde dich mit mir:', url }); else { await navigator.clipboard.writeText(url); toast('Link kopiert'); } } catch {}
+  };
+}
+function leaveCode() {
+  if (!codeTopic) return;
+  pub(codeTopic, { type: 'bye' }); client.unsubscribe(codeTopic);
+  for (const id in peers) { delete peers[id].topics[codeTopic]; if (!Object.keys(peers[id].topics).length) delete peers[id]; }
+  codeTopic = null; setShare(null); refresh();
+}
+function joinCode(c) {
+  c = String(c).replace(/\D/g, '').slice(0, 6);
+  if (c.length !== 6) return toast('Bitte 6 Ziffern eingeben');
+  leaveCode(); $('code').value = c; codeTopic = BASE + 'code/' + c;
+  if (client.connected) sub(codeTopic);
+  $('codeinfo').textContent = 'Code ' + c + ' aktiv – gib ihn auf dem anderen Gerät ein.'; setShare(c);
+}
+$('join').onclick = () => joinCode($('code').value);
+$('gen').onclick = () => joinCode(String(Math.floor(100000 + Math.random() * 900000)));
+$('leave').onclick = () => { leaveCode(); $('codeinfo').textContent = 'Getrennt.'; };
+{ const c = new URLSearchParams(location.search).get('code'); if (c) joinCode(c); }
+
+// ===== WebRTC =====
+function newPC(id) {
+  const pc = new RTCPeerConnection({ iceServers: ICE });
+  pc.onicecandidate = e => e.candidate && sig(id, { candidate: e.candidate });
+  pc.onconnectionstatechange = () => { if (['failed', 'closed', 'disconnected'].includes(pc.connectionState) && conns[id] && conns[id].pc === pc) delete conns[id]; };
+  return pc;
+}
+function setupDC(id, dc) {
+  const c = conns[id]; dc.binaryType = 'arraybuffer'; c.dc = dc; dc.onmessage = e => onData(id, e.data);
+  dc.onclose = () => { if (conns[id] === c) delete conns[id]; };
+  c.ready = new Promise((res, rej) => {
+    if (dc.readyState === 'open') res(dc);
+    else { dc.onopen = () => res(dc); setTimeout(() => rej(new Error('Verbindung nicht möglich (evtl. TURN nötig)')), 20000); }
+  });
+  c.ready.catch(() => { if (conns[id] === c) { try { c.pc.close(); } catch {} delete conns[id]; } });
+}
+function getChannel(id) {
+  if (conns[id] && conns[id].ready) return conns[id].ready;
+  const pc = newPC(id), dc = pc.createDataChannel('qd');
+  conns[id] = { pc }; setupDC(id, dc);
+  pc.createOffer().then(o => pc.setLocalDescription(o)).then(() => sig(id, { sdp: pc.localDescription }));
+  return conns[id].ready;
+}
+async function drain(id) { const c = conns[id]; while (c && pending[id] && pending[id].length) await c.pc.addIceCandidate(pending[id].shift()); }
+
+async function onSignal(id, d) {
+  if (d.sdp) {
+    if (d.sdp.type === 'offer') {
+      if (!visible) return; // Erkennung aus = kein Empfang
+      if (conns[id]) { try { conns[id].pc.close(); } catch {} }
+      const pc = newPC(id); conns[id] = { pc };
+      pc.ondatachannel = e => setupDC(id, e.channel);
+      await pc.setRemoteDescription(d.sdp);
+      await pc.setLocalDescription(await pc.createAnswer());
+      sig(id, { sdp: pc.localDescription });
+      await drain(id);
+    } else if (conns[id]) { await conns[id].pc.setRemoteDescription(d.sdp); await drain(id); }
+  } else if (d.candidate) {
+    const c = conns[id];
+    if (c && c.pc.remoteDescription) { try { await c.pc.addIceCandidate(d.candidate); } catch {} }
+    else (pending[id] = pending[id] || []).push(d.candidate);
+  }
+}
+
+// ===== Übertragungen (Liste) =====
+function addItem(node) {
+  const box = $('inbox'); if (box.querySelector('.empty')) box.innerHTML = '';
+  node.className = 'item'; box.prepend(node);
+}
+function checkEmpty() { const box = $('inbox'); if (!box.querySelector('.item')) box.innerHTML = '<div class="empty">Noch nichts gesendet oder empfangen.</div>'; }
+$('clear').onclick = () => {
+  document.querySelectorAll('#inbox .item').forEach(n => { if (!n.dataset.busy) n.remove(); });
+  urls.forEach(u => URL.revokeObjectURL(u)); urls.clear(); checkEmpty();
+};
+function acts() { const r = document.createElement('div'); r.className = 'acts'; return r; }
+function btn(label, fn, cls) { const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls; b.onclick = fn; return b; }
+
+// Empfangene Datei: speichern (Fotos / Dateien) oder löschen
+function fileDone(it, blob, name) {
+  const w = it.w; delete w.dataset.busy; w.replaceChildren();
+  const url = URL.createObjectURL(blob); urls.add(url);
+  const t = document.createElement('div'); t.textContent = '📄 ' + name + ' (' + (blob.size / 1048576).toFixed(2) + ' MB)'; w.append(t);
+  if (blob.type.startsWith('image/')) { const im = document.createElement('img'); im.src = url; im.style.cssText = 'max-width:100%;border-radius:10px;margin-top:8px;display:block'; w.append(im); }
+  const row = acts();
+  const file = new File([blob], name, { type: blob.type });
+  const media = /^(image|video)\//.test(blob.type);
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    row.append(btn(media ? '📷 In Fotos sichern' : '↗ Teilen / Sichern', async () => {
+      try { await navigator.share({ files: [file] }); } catch (e) { if (e.name !== 'AbortError') toast('Teilen nicht möglich – nutze „In Dateien“'); }
+    }));
+  }
+  row.append(btn('💾 In Dateien', () => { const a = document.createElement('a'); a.href = url; a.download = name; document.body.append(a); a.click(); a.remove(); }));
+  row.append(btn('🗑 Löschen', () => { URL.revokeObjectURL(url); urls.delete(url); w.remove(); checkEmpty(); }, 'del'));
+  w.append(row);
+}
+function textItem(text) {
+  const w = document.createElement('div'), t = document.createElement('div');
+  t.textContent = '💬 ' + text; w.append(t);
+  const row = acts();
+  row.append(btn('📋 Kopieren', async () => { try { await navigator.clipboard.writeText(text); toast('Kopiert'); } catch { toast('Kopieren nicht möglich'); } }),
+             btn('🗑 Löschen', () => { w.remove(); checkEmpty(); }, 'del'));
+  w.append(row); addItem(w);
+}
+function mkItem(icon, name) {
+  const w = document.createElement('div'), t = document.createElement('div'), p = document.createElement('progress');
+  p.max = 1; p.value = 0; w.dataset.busy = '1'; w.append(t, p); addItem(w);
+  const it = { w, t, p, label: icon + ' ' + name, t0: Date.now(), last: 0 }; t.textContent = it.label; return it;
+}
+function upd(it, done, total, force) {
+  const now = Date.now(); if (!force && now - it.last < 150) return; it.last = now;
+  it.p.max = total || 1; it.p.value = done;
+  const s = Math.max((now - it.t0) / 1000, 0.1);
+  it.t.textContent = it.label + ' · ' + Math.round(done / (total || 1) * 100) + ' % · ' + (done / 1048576 / s).toFixed(1) + ' MB/s';
+}
+
+// ===== Ton & Benachrichtigung =====
+let actx;
+function unlockAudio() { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); } catch {} }
+['pointerdown', 'keydown', 'touchend'].forEach(ev => addEventListener(ev, unlockAudio, { passive: true }));
+function ding() {
+  try {
+    unlockAudio(); const t = actx.currentTime;
+    [880, 1320].forEach((f, i) => {
+      const o = actx.createOscillator(), g = actx.createGain(), s = t + i * 0.16;
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, s); g.gain.exponentialRampToValueAtTime(0.35, s + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, s + 0.45);
+      o.connect(g); g.connect(actx.destination); o.start(s); o.stop(s + 0.5);
+    });
+  } catch {}
+  try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch {}
+}
+async function notify(title, body) {
+  if (!document.hidden || !('Notification' in window) || Notification.permission !== 'granted') return;
+  try { const reg = await navigator.serviceWorker.ready; await reg.showNotification(title, { body, tag: 'qd-req', renotify: true, vibrate: [200, 100, 200], requireInteraction: true }); }
+  catch { try { new Notification(title, { body }); } catch {} }
+}
+function updNotif() {
+  const b = $('notif');
+  if (!('Notification' in window)) { b.textContent = '🔔 Erst „Zum Home-Bildschirm“ hinzufügen'; return; }
+  const p = Notification.permission;
+  b.textContent = p === 'granted' ? '🔔 Benachrichtigungen: AN' : p === 'denied' ? '🔕 Blockiert (Geräte-Einstellungen)' : '🔔 Benachrichtigungen aktivieren';
+  b.className = p === 'granted' ? '' : 'alt';
+}
+$('notif').onclick = async () => {
+  if (!('Notification' in window)) return toast('Auf iPhone/iPad: Teilen → „Zum Home-Bildschirm“, dann die App von dort öffnen.');
+  if (Notification.permission === 'default') await Notification.requestPermission();
+  else if (Notification.permission === 'denied') toast('Bitte in den Geräte-Einstellungen erlauben.');
+  updNotif();
+};
+updNotif();
+let keepAwake = store.get('qd-awake') === '1';
+function updAwake() { const b = $('awake'); b.textContent = 'Bildschirm wach: ' + (keepAwake ? 'AN' : 'AUS'); b.className = keepAwake ? '' : 'alt'; }
+$('awake').onclick = () => { keepAwake = !keepAwake; store.set('qd-awake', keepAwake ? '1' : '0'); wake(keepAwake ? 1 : -1); updAwake(); };
+if (keepAwake) wake(1);
+updAwake();
+
+// ===== Anfrage: Annehmen / Ablehnen =====
+const reqQueue = []; let reqOpen = false, reqTimer;
+function nameOf(id) { return (peers[id] && peers[id].name) || 'Unbekanntes Gerät'; }
+function showRequest(id, m) {
+  reqQueue.push({ id, rid: String(m.rid), files: (Array.isArray(m.files) ? m.files : []).slice(0, 50) });
+  nextReq();
+}
+function nextReq() {
+  if (reqOpen || !reqQueue.length) return;
+  const r = reqQueue.shift(); reqOpen = true;
+  const name = nameOf(r.id), box = $('req'); box.replaceChildren();
+  const total = r.files.reduce((a, f) => a + (+f.size || 0), 0);
+  const title = document.createElement('b');
+  title.textContent = name + ' möchte ' + (r.files.length === 1 ? '1 Datei' : r.files.length + ' Dateien') + ' senden';
+  const sub = document.createElement('div'); sub.className = 'hint';
+  sub.textContent = r.files.slice(0, 3).map(f => String(f.name).slice(0, 60)).join(', ') + (r.files.length > 3 ? ' …' : '') + ' · ' + (total / 1048576).toFixed(1) + ' MB';
+  const done = ok => {
+    clearTimeout(reqTimer); box.classList.remove('show'); reqOpen = false;
+    if (ok) allowed[r.id] = (allowed[r.id] || 0) + r.files.length;
+    const c = conns[r.id]; if (c && c.dc && c.dc.readyState === 'open') c.dc.send(JSON.stringify({ t: ok ? 'acc' : 'dec', rid: r.rid }));
+    setTimeout(nextReq, 300);
+  };
+  const row = acts(); row.append(btn('✓ Annehmen', () => done(true)), btn('✗ Ablehnen', () => done(false), 'del'));
+  box.append(title, sub, row); box.classList.add('show');
+  ding(); notify(name + ' möchte senden', sub.textContent);
+  reqTimer = setTimeout(() => done(false), 60000);
+}
+async function sendFiles(id, files) {
+  if (!files.length) return;
+  try {
+    const dc = await getChannel(id), rid = Math.random().toString(36).slice(2);
+    toast('Warte auf Annahme durch ' + nameOf(id) + ' …');
+    dc.send(JSON.stringify({ t: 'req', rid, files: files.map(f => ({ name: f.name, size: f.size })) }));
+    const ok = await new Promise(res => { waiters[rid] = res; setTimeout(() => { if (waiters[rid]) { delete waiters[rid]; res(null); } }, 60000); });
+    if (ok === null) return toast('Keine Antwort – Anfrage abgelaufen');
+    if (!ok) return toast(nameOf(id) + ' hat abgelehnt');
+    for (const f of files) await sendFile(id, f);
+  } catch (e) { toast('Fehler: ' + e.message); }
+}
+
+// ===== Senden =====
+async function sendText(id, text) {
+  try { const dc = await getChannel(id); dc.send(JSON.stringify({ t: 'text', text })); toast('Text gesendet'); } catch (e) { toast('Fehler: ' + e.message); }
+}
+async function sendFile(id, file) {
+  const dc = await getChannel(id);
+  const it = mkItem('⬆', file.name); wake(1);
+  try {
+    dc.bufferedAmountLowThreshold = 2 << 20;
+    dc.send(JSON.stringify({ t: 'meta', name: file.name, size: file.size, type: file.type }));
+    for (let o = 0; o < file.size; o += BLOCK) {
+      const buf = await file.slice(o, o + BLOCK).arrayBuffer();
+      for (let i = 0; i < buf.byteLength; i += CHUNK) {
+        if (dc.readyState !== 'open') throw new Error('Verbindung getrennt');
+        if (dc.bufferedAmount > 8 << 20) await new Promise(r => { dc.addEventListener('bufferedamountlow', r, { once: true }); dc.addEventListener('close', r, { once: true }); });
+        dc.send(new Uint8Array(buf, i, Math.min(CHUNK, buf.byteLength - i)));
+      }
+      upd(it, Math.min(o + BLOCK, file.size), file.size);
+    }
+    dc.send(JSON.stringify({ t: 'end' }));
+    upd(it, file.size, file.size, true); it.t.textContent = '✓ gesendet: ' + file.name; delete it.w.dataset.busy;
+  } catch (e) { it.t.textContent = '✗ abgebrochen: ' + file.name; delete it.w.dataset.busy; throw e; }
+  finally { wake(-1); }
+}
+
+// ===== Empfangen =====
+function onData(id, data) {
+  if (typeof data === 'string') {
+    const m = JSON.parse(data);
+    if (m.t === 'req') showRequest(id, m);
+    else if (m.t === 'acc' || m.t === 'dec') { const w = waiters[m.rid]; if (w) { delete waiters[m.rid]; w(m.t === 'acc'); } }
+    else if (m.t === 'meta') {
+      if (!(allowed[id] > 0)) return; // nur angenommene Dateien
+      allowed[id]--;
+      const it = mkItem('⬇', m.name); wake(1);
+      rx[id] = { m, parts: [], got: 0, it };
+    } else if (m.t === 'end' && rx[id]) {
+      const r = rx[id], blob = new Blob(r.parts, { type: r.m.type || 'application/octet-stream' });
+      fileDone(r.it, blob, r.m.name);
+      delete rx[id]; wake(-1); toast('Empfangen: ' + r.m.name);
+    } else if (m.t === 'text') {
+      textItem(m.text); ding(); notify('Text von ' + nameOf(id), String(m.text).slice(0, 100));
+    }
+  } else if (rx[id]) {
+    const r = rx[id]; r.parts.push(data); r.got += data.byteLength; upd(r.it, r.got, r.m.size);
+  }
+}
+
+// ===== Service Worker & Teilen-Menü =====
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+function updShared() {
+  const n = sharedFiles.length; $('sharedcard').style.display = (n || sharedText) ? '' : 'none';
+  $('sharedinfo').textContent = (n ? n + ' Datei(en): ' + sharedFiles.slice(0, 3).map(f => f.name).join(', ') + (n > 3 ? ' …' : '') : '') + (sharedText ? (n ? ' · ' : '') + 'Text: ' + sharedText.slice(0, 60) : '');
+}
+$('sharedclear').onclick = () => { sharedFiles = []; sharedText = ''; updShared(); refresh(); };
+async function loadShared() {
+  if (!new URLSearchParams(location.search).has('shared') || !window.caches) return;
+  try {
+    const cache = await caches.open('qd-share'), keys = await cache.keys();
+    for (const req of keys) {
+      const u = new URL(req.url), res = await cache.match(req);
+      if (u.pathname === '/shared/text') { sharedText = await res.text(); continue; }
+      const blob = await res.blob();
+      sharedFiles.push(new File([blob], decodeURIComponent(u.pathname.split('/').pop()), { type: blob.type }));
+    }
+    for (const k of keys) await cache.delete(k);
+    history.replaceState(null, '', location.pathname);
+  } catch {}
+  updShared(); refresh();
+}
+loadShared();
+</script>
+</body>
+</html>
